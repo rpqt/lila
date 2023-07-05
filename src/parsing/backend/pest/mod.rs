@@ -1,15 +1,20 @@
-use lazy_static;
+use std::fs;
+use std::path::Path;
+
 use pest::error::Error;
 use pest::iterators::Pair;
 use pest::pratt_parser::PrattParser;
 use pest::Parser;
 
+use crate::ast::module::{Module, ModulePath};
 use crate::ast::*;
+use crate::typing::Type;
 
 #[derive(pest_derive::Parser)]
-#[grammar = "parsing/grammar.pest"]
+#[grammar = "parsing/backend/pest/grammar.pest"]
 struct KrParser;
 
+use lazy_static;
 lazy_static::lazy_static! {
     static ref PRATT_PARSER: PrattParser<Rule> = {
         use pest::pratt_parser::{Assoc::*, Op};
@@ -17,36 +22,51 @@ lazy_static::lazy_static! {
 
         // Precedence is defined lowest to highest
         PrattParser::new()
-            // Addition and subtract have equal precedence
+            .op(Op::infix(equal, Left) | Op::infix(not_equal, Left))
             .op(Op::infix(add, Left) | Op::infix(subtract, Left))
+            .op(Op::infix(modulo, Left))
             .op(Op::infix(multiply, Left) | Op::infix(divide, Left))
     };
 }
 
-pub fn parse(source: &str) -> Result<Ast, Error<Rule>> {
-    let mut definitions: Vec<Ast> = vec![];
+pub fn parse_file(path: &Path) -> Result<Module, Error<Rule>> {
+    let source = fs::read_to_string(&path).expect("could not read source file");
+    let module_path = ModulePath::from(path);
+    let mut module = parse_as_module(&source, module_path)?;
+    module.file = Some(path.to_owned());
+    Ok(module)
+}
 
-    let pairs = KrParser::parse(Rule::source_file, source)?;
+pub fn parse_as_module(source: &str, path: ModulePath) -> Result<Module, Error<Rule>> {
+    let mut pairs = KrParser::parse(Rule::source_file, &source)?;
+
+    assert!(pairs.len() == 1);
+    let module = parse_module(pairs.next().unwrap().into_inner().next().unwrap(), path);
+
+    Ok(module)
+}
+
+pub fn parse_module(pair: Pair<Rule>, path: ModulePath) -> Module {
+    assert!(pair.as_rule() == Rule::module_items);
+
+    let mut module = Module::new(path);
+
+    let pairs = pair.into_inner();
     for pair in pairs {
         match pair.as_rule() {
-            Rule::source_file => {
-                let pairs = pair.into_inner();
-                for pair in pairs {
-                    match pair.as_rule() {
-                        Rule::definition => {
-                            let definition = parse_definition(pair.into_inner().next().unwrap());
-                            definitions.push(definition);
-                        }
-                        Rule::EOI => {}
-                        _ => panic!("unexpected rule in source_file: {:?}", pair.as_rule()),
-                    }
-                }
+            Rule::definition => {
+                let def = parse_definition(pair.into_inner().next().unwrap());
+                module.definitions.push(def);
             }
-            _ => eprintln!("unexpected top-level rule {:?}", pair.as_rule()),
+            Rule::use_statement => {
+                let path = parse_import_path(pair.into_inner().next().unwrap());
+                module.imports.push(path);
+            }
+            _ => panic!("unexpected rule in source_file: {:?}", pair.as_rule()),
         }
     }
 
-    Ok(Ast::Module(definitions))
+    module
 }
 
 fn parse_block(pair: Pair<Rule>) -> Block {
@@ -73,6 +93,12 @@ fn parse_statement(pair: Pair<Rule>) -> Statement {
             let expr = parse_expression(pairs.next().unwrap());
             Statement::AssignStatement(identifier, expr)
         }
+        Rule::declare_statement => {
+            let mut pairs = pair.into_inner();
+            let identifier = pairs.next().unwrap().as_str().to_string();
+            let expr = parse_expression(pairs.next().unwrap());
+            Statement::DeclareStatement(identifier, expr)
+        }
         Rule::return_statement => {
             let expr = if let Some(pair) = pair.into_inner().next() {
                 Some(parse_expression(pair))
@@ -85,8 +111,30 @@ fn parse_statement(pair: Pair<Rule>) -> Statement {
             let call = parse_call(pair.into_inner().next().unwrap());
             Statement::CallStatement(call)
         }
+        Rule::use_statement => {
+            let path = parse_import_path(pair.into_inner().next().unwrap());
+            Statement::UseStatement(path)
+        }
+        Rule::if_statement => {
+            let mut pairs = pair.into_inner();
+            let condition = parse_expression(pairs.next().unwrap());
+            let block = parse_block(pairs.next().unwrap());
+            Statement::IfStatement(condition, block)
+        }
+        Rule::while_statement => {
+            let mut pairs = pair.into_inner();
+            let condition = parse_expression(pairs.next().unwrap());
+            let block = parse_block(pairs.next().unwrap());
+            Statement::WhileStatement(Box::new(condition), Box::new(block))
+        }
         _ => unreachable!("unexpected rule '{:?}' in parse_statement", pair.as_rule()),
     }
+}
+
+type ImportPath = ModulePath;
+
+fn parse_import_path(pair: Pair<Rule>) -> ImportPath {
+    ModulePath::from(pair.as_str())
 }
 
 fn parse_call(pair: Pair<Rule>) -> Call {
@@ -117,9 +165,26 @@ fn parse_expression(pair: Pair<Rule>) -> Expr {
                     .parse()
                     .unwrap(),
             ),
-            Rule::ident => Expr::Identifier(primary.as_str().to_string()),
             Rule::expr => parse_expression(primary),
+            Rule::ident => Expr::Identifier(primary.as_str().to_string()),
             Rule::call => Expr::Call(Box::new(parse_call(primary))),
+            Rule::block => Expr::Block(Box::new(parse_block(primary))),
+            Rule::if_expr => {
+                let mut pairs = primary.into_inner();
+                let condition = parse_expression(pairs.next().unwrap());
+                let true_block = parse_block(pairs.next().unwrap());
+                let else_value = parse_expression(pairs.next().unwrap());
+                Expr::IfExpr(
+                    Box::new(condition),
+                    Box::new(true_block),
+                    Box::new(else_value),
+                )
+            }
+            Rule::boolean_literal => Expr::BooleanLiteral(match primary.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => unreachable!(),
+            }),
             _ => unreachable!(
                 "Unexpected rule '{:?}' in primary expression",
                 primary.as_rule()
@@ -131,6 +196,9 @@ fn parse_expression(pair: Pair<Rule>) -> Expr {
                 Rule::subtract => BinaryOperator::Sub,
                 Rule::multiply => BinaryOperator::Mul,
                 Rule::divide => BinaryOperator::Div,
+                Rule::modulo => BinaryOperator::Modulo,
+                Rule::equal => BinaryOperator::Equal,
+                Rule::not_equal => BinaryOperator::NotEqual,
                 _ => unreachable!(),
             };
             Expr::BinaryExpression(Box::new(lhs), operator, Box::new(rhs))
@@ -141,14 +209,15 @@ fn parse_expression(pair: Pair<Rule>) -> Expr {
 fn parse_parameter(pair: Pair<Rule>) -> Parameter {
     assert!(pair.as_rule() == Rule::parameter);
     let mut pair = pair.into_inner();
-    let name: String = pair.next().unwrap().as_str().to_string();
+    let name = pair.next().unwrap().as_str().to_string();
     let typ = Type::from(pair.next().unwrap().as_str());
     Parameter { name, typ }
 }
 
-fn parse_definition(pair: Pair<Rule>) -> Ast {
+fn parse_definition(pair: Pair<Rule>) -> Definition {
     match pair.as_rule() {
         Rule::func_def => {
+            let line_col = pair.line_col();
             let mut pairs = pair.into_inner();
             let name = pairs.next().unwrap().as_str().to_string();
             let parameters: Vec<Parameter> = pairs
@@ -169,11 +238,12 @@ fn parse_definition(pair: Pair<Rule>) -> Ast {
             };
             let body = parse_block(pair);
             let body = Box::new(body);
-            Ast::FunctionDefinition(FunctionDefinition {
+            Definition::FunctionDefinition(FunctionDefinition {
                 name,
                 parameters,
                 return_type,
                 body,
+                line_col,
             })
         }
         _ => panic!("unexpected node for definition: {:?}", pair.as_rule()),
