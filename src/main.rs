@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 
 use crate::ast::module::Module;
 
-/// Experimental compiler for krone
+/// Experimental compiler for lila
 #[derive(Parser, Debug)]
 #[command(author = "Romain P. <rpqt@rpqt.fr>")]
 #[command(version, about, long_about = None)]

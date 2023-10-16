@@ -1,11 +1,11 @@
 [package]
-name = "kronec"
+name = "lilac"
 version = "0.0.1"
 edition = "2021"
 
 [dependencies]
 clap = { version = "4.3.0", features = ["derive"] }
-cranelift = "0.96.3"
+cranelift = "0.100.0"
 cranelift-jit = "0.96.3"
 cranelift-module = "0.96.3"
 cranelift-native = "0.96.3"
