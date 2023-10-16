@@ -1,0 +1,9 @@
+fn foo(a: int) int {
+	b = baz(a);
+	b
+}
+
+fn baz(b: int) int {
+	a = foo(b);
+	a
+}

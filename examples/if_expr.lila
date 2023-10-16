@@ -1,0 +1,7 @@
+fn main() {
+	val = if true {
+		42
+	} else {
+		1337
+	};
+}

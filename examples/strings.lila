@@ -1,0 +1,4 @@
+fn main() {
+	destination = "unknown";
+	set destination = "to the moon";
+}
