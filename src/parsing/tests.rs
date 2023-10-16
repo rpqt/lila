@@ -2,8 +2,9 @@
 fn test_addition_function() {
     use crate::parsing::backend::pest::parse_as_module;
     use crate::{
-        ast::module::{Module, ModulePath},
-        ast::*,
+        ast::untyped::module::Module,
+        ast::untyped::*,
+        ast::ModulePath,
         typing::Type,
     };
 

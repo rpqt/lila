@@ -4,7 +4,7 @@ mod typing;
 
 use clap::{Parser, Subcommand};
 
-use crate::ast::module::Module;
+use crate::ast::untyped::module::Module;
 
 /// Experimental compiler for lila
 #[derive(Parser, Debug)]
