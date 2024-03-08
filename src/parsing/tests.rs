@@ -1,12 +1,8 @@
 #[test]
 fn test_addition_function() {
+    use crate::ast::{expr::Expr, *};
     use crate::parsing::backend::pest::parse_as_module;
-    use crate::{
-        ast::untyped::module::Module,
-        ast::untyped::*,
-        ast::ModulePath,
-        typing::Type,
-    };
+    use crate::typing::Type;
 
     let source = "fn add(a: int, b: int) int { a + b }";
     let path = ModulePath::from("test");
@@ -15,7 +11,7 @@ fn test_addition_function() {
     let expected_module = Module {
         file: None,
         imports: vec![],
-        definitions: vec![Definition::FunctionDefinition(FunctionDefinition {
+        functions: vec![FunctionDefinition {
             name: Identifier::from("add"),
             parameters: vec![
                 Parameter {
@@ -30,14 +26,22 @@ fn test_addition_function() {
             return_type: Some(Type::Int),
             body: Box::new(Block {
                 statements: vec![],
-                value: Some(Expr::BinaryExpression(
-                    Box::new(Expr::Identifier(Identifier::from("a"))),
-                    BinaryOperator::Add,
-                    Box::new(Expr::Identifier(Identifier::from("b"))),
-                )),
+                value: Some(Expr::BinaryExpression {
+                    lhs: Box::new(Expr::Identifier {
+                        name: Identifier::from("a"),
+                        typ: Type::Undefined,
+                    }),
+                    op: BinaryOperator::Add,
+                    rhs: Box::new(Expr::Identifier {
+                        name: Identifier::from("b"),
+                        typ: Type::Undefined,
+                    }),
+                    typ: Type::Undefined,
+                }),
+                typ: Type::Undefined,
             }),
-            line_col: (1, 1),
-        })],
+            location: Location { line_col: (1, 1) },
+        }],
         path,
     };
 

@@ -1,47 +1,37 @@
-pub mod expr;
-
-use crate::typing::Type;
-use super::{untyped::Parameter, Identifier, Import};
-use expr::Expr;
-
-#[derive(Debug, PartialEq)]
-pub enum Statement {
-    DeclareStatement(Identifier, Box<Expr>),
-    AssignStatement(Identifier, Box<Expr>),
-    ReturnStatement(Option<Expr>),
-    CallStatement(Box<Call>),
-    UseStatement(Box<Import>),
-    IfStatement(Box<Expr>, Box<Block>),
-    WhileStatement(Box<Expr>, Box<Block>),
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Block {
-    pub statements: Vec<Statement>,
-    pub value: Option<Expr>,
-    typ: Type,
-}
+use crate::ast::*;
 
 impl Block {
     #[inline]
-    pub fn typ(&self) -> Type {
+    pub fn ty(&self) -> Type {
+        // XXX: Cloning may be expensive -> TypeId?
         self.typ.clone()
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct FunctionDefinition {
-    pub name: Identifier,
-    pub parameters: Vec<Parameter>,
-    pub return_type: Option<Type>,
-    pub body: Box<Block>,
-    pub line_col: (usize, usize),
+impl Expr {
+    pub fn ty(&self) -> Type {
+        match self {
+            Expr::BinaryExpression {
+                lhs: _,
+                op: _,
+                rhs: _,
+                typ,
+            } => typ.clone(),
+            Expr::UnaryExpression { op: _, inner } => inner.ty(), // XXX: problems will arise here
+            Expr::Identifier { name: _, typ } => typ.clone(),
+            Expr::Call(call) => call.typ.clone(),
+            Expr::Block(block) => block.typ.clone(),
+            Expr::IfExpr {
+                cond: _,
+                then_body: _,
+                else_body: _,
+                typ,
+            } => typ.clone(),
+            Expr::UnitLiteral => Type::Unit,
+            Expr::BooleanLiteral(_) => Type::Bool,
+            Expr::IntegerLiteral(_) => Type::Int,
+            Expr::FloatLiteral(_) => Type::Float,
+            Expr::StringLiteral(_) => Type::Str,
+        }
+    }
 }
-
-#[derive(Debug, PartialEq)]
-pub struct Call {
-    pub callee: Box<Expr>,
-    pub args: Vec<Expr>,
-    pub typ: Type,
-}
-

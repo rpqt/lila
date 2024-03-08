@@ -6,8 +6,8 @@ use pest::iterators::Pair;
 use pest::pratt_parser::PrattParser;
 use pest::Parser;
 
-use crate::ast::untyped::module::Module;
-use crate::ast::untyped::*;
+use crate::ast::Module;
+use crate::ast::*;
 use crate::ast::{Import, ModulePath};
 use crate::typing::Type;
 
@@ -23,6 +23,9 @@ lazy_static::lazy_static! {
 
         // Precedence is defined lowest to highest
         PrattParser::new()
+            .op(Op::infix(and, Left))
+            .op(Op::infix(or, Left))
+            .op(Op::prefix(not))
             .op(Op::infix(equal, Left) | Op::infix(not_equal, Left))
             .op(Op::infix(add, Left) | Op::infix(subtract, Left))
             .op(Op::infix(modulo, Left))
@@ -57,7 +60,9 @@ pub fn parse_module(pair: Pair<Rule>, path: ModulePath) -> Module {
         match pair.as_rule() {
             Rule::definition => {
                 let def = parse_definition(pair.into_inner().next().unwrap());
-                module.definitions.push(def);
+                match def {
+                    Definition::FunctionDefinition(func) => module.functions.push(func),
+                }
             }
             Rule::use_statement => {
                 let path = parse_import(pair.into_inner().next().unwrap());
@@ -82,7 +87,11 @@ fn parse_block(pair: Pair<Rule>) -> Block {
         }
     }
 
-    Block { statements, value }
+    Block {
+        statements,
+        value,
+        typ: Type::Undefined,
+    }
 }
 
 fn parse_statement(pair: Pair<Rule>) -> Statement {
@@ -92,13 +101,13 @@ fn parse_statement(pair: Pair<Rule>) -> Statement {
             let mut pairs = pair.into_inner();
             let identifier = pairs.next().unwrap().as_str().to_string();
             let expr = parse_expression(pairs.next().unwrap());
-            Statement::AssignStatement(identifier, expr)
+            Statement::AssignStatement(identifier, Box::new(expr))
         }
         Rule::declare_statement => {
             let mut pairs = pair.into_inner();
             let identifier = pairs.next().unwrap().as_str().to_string();
             let expr = parse_expression(pairs.next().unwrap());
-            Statement::DeclareStatement(identifier, expr)
+            Statement::DeclareStatement(identifier, Box::new(expr))
         }
         Rule::return_statement => {
             let expr = if let Some(pair) = pair.into_inner().next() {
@@ -110,17 +119,20 @@ fn parse_statement(pair: Pair<Rule>) -> Statement {
         }
         Rule::call_statement => {
             let call = parse_call(pair.into_inner().next().unwrap());
-            Statement::CallStatement(call)
+            Statement::CallStatement(Box::new(call))
         }
         Rule::use_statement => {
             let import = parse_import(pair.into_inner().next().unwrap());
-            Statement::UseStatement(import)
+            Statement::UseStatement(Box::new(import))
         }
         Rule::if_statement => {
             let mut pairs = pair.into_inner();
             let condition = parse_expression(pairs.next().unwrap());
             let block = parse_block(pairs.next().unwrap());
-            Statement::IfStatement(condition, block)
+            if pairs.next().is_some() {
+                todo!("implement if-statements with else branch (and else if)")
+            }
+            Statement::IfStatement(Box::new(condition), Box::new(block))
         }
         Rule::while_statement => {
             let mut pairs = pair.into_inner();
@@ -132,8 +144,6 @@ fn parse_statement(pair: Pair<Rule>) -> Statement {
     }
 }
 
-type ImportPath = ModulePath;
-
 fn parse_import(pair: Pair<Rule>) -> Import {
     Import(pair.as_str().to_string())
 }
@@ -141,16 +151,21 @@ fn parse_import(pair: Pair<Rule>) -> Import {
 fn parse_call(pair: Pair<Rule>) -> Call {
     let mut pairs = pair.into_inner();
     // TODO: support calls on more than identifiers (needs grammar change)
-    let callee = Expr::Identifier(pairs.next().unwrap().as_str().to_string());
+    let callee = Expr::Identifier {
+        name: pairs.next().unwrap().as_str().to_string(),
+        typ: Type::Undefined,
+    };
     let args: Vec<Expr> = pairs
         .next()
         .unwrap()
         .into_inner()
         .map(parse_expression)
         .collect();
+
     Call {
         callee: Box::new(callee),
         args,
+        typ: Type::Undefined,
     }
 }
 
@@ -170,7 +185,10 @@ fn parse_expression(pair: Pair<Rule>) -> Expr {
                     .unwrap(),
             ),
             Rule::expr => parse_expression(primary),
-            Rule::ident => Expr::Identifier(primary.as_str().to_string()),
+            Rule::ident => Expr::Identifier {
+                name: primary.as_str().to_string(),
+                typ: Type::Undefined,
+            },
             Rule::call => Expr::Call(Box::new(parse_call(primary))),
             Rule::block => Expr::Block(Box::new(parse_block(primary))),
             Rule::if_expr => {
@@ -178,11 +196,12 @@ fn parse_expression(pair: Pair<Rule>) -> Expr {
                 let condition = parse_expression(pairs.next().unwrap());
                 let true_block = parse_block(pairs.next().unwrap());
                 let else_value = parse_expression(pairs.next().unwrap());
-                Expr::IfExpr(
-                    Box::new(condition),
-                    Box::new(true_block),
-                    Box::new(else_value),
-                )
+                Expr::IfExpr {
+                    cond: Box::new(condition),
+                    then_body: Box::new(true_block),
+                    else_body: Box::new(else_value),
+                    typ: Type::Undefined,
+                }
             }
             Rule::boolean_literal => Expr::BooleanLiteral(match primary.as_str() {
                 "true" => true,
@@ -203,9 +222,26 @@ fn parse_expression(pair: Pair<Rule>) -> Expr {
                 Rule::modulo => BinaryOperator::Modulo,
                 Rule::equal => BinaryOperator::Equal,
                 Rule::not_equal => BinaryOperator::NotEqual,
+                Rule::and => BinaryOperator::And,
+                Rule::or => BinaryOperator::Or,
                 _ => unreachable!(),
             };
-            Expr::BinaryExpression(Box::new(lhs), operator, Box::new(rhs))
+            Expr::BinaryExpression {
+                lhs: Box::new(lhs),
+                op: operator,
+                rhs: Box::new(rhs),
+                typ: Type::Undefined,
+            }
+        })
+        .map_prefix(|op, inner| {
+            let operator = match op.as_rule() {
+                Rule::not => UnaryOperator::Not,
+                _ => unreachable!(),
+            };
+            Expr::UnaryExpression {
+                op: operator,
+                inner: Box::new(inner),
+            }
         })
         .parse(pairs)
 }
@@ -247,7 +283,7 @@ fn parse_definition(pair: Pair<Rule>) -> Definition {
                 parameters,
                 return_type,
                 body,
-                line_col,
+                location: Location { line_col },
             })
         }
         _ => panic!("unexpected node for definition: {:?}", pair.as_rule()),

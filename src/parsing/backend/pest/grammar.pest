@@ -32,14 +32,20 @@ parameters = {
 parameter  = { ident ~ ":" ~ typ }
 
 // Operators
-infix     = _{ add | subtract | multiply | divide | not_equal | equal | modulo }
-add       =  { "+" }
-subtract  =  { "-" }
-multiply  =  { "*" }
-divide    =  { "/" }
-modulo    =  { "%" }
-equal     =  { "==" }
-not_equal =  { "!=" }
+infix = _{ arithmetic_operator | logical_operator }
+
+arithmetic_operator = _{ add | subtract | multiply | divide | not_equal | equal | modulo }
+add                 =  { "+" }
+subtract            =  { "-" }
+multiply            =  { "*" }
+divide              =  { "/" }
+modulo              =  { "%" }
+equal               =  { "==" }
+not_equal           =  { "!=" }
+
+logical_operator = _{ and | or }
+and              =  { "&&" }
+or               =  { "||" }
 
 prefix = _{ not }
 not    =  { "!" }
@@ -49,6 +55,7 @@ expr    =  { prefix? ~ atom ~ (infix ~ prefix? ~ atom)* }
 atom    = _{ call | if_expr | block | literal | ident | "(" ~ expr ~ ")" }
 block   =  { "{" ~ statement* ~ expr? ~ "}" }
 if_expr =  { "if" ~ expr ~ block ~ "else" ~ (block | if_expr) }
+//tuple   =  { "(" ~ (expr ~ ",")+ ~ expr ~ ")" }
 
 ident = @{ (ASCII_ALPHANUMERIC | "_")+ }
 typ   = _{ ident }
