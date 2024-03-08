@@ -1,0 +1,8 @@
+fn main() {
+	x = 0;
+	if true {
+		set x = 42;
+	} else {
+		set x = 1337;
+	};
+}

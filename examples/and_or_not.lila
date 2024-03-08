@@ -1,0 +1,6 @@
+fn main() {
+	yes = true;
+	no = !yes;
+	impossible = yes && no;
+	always = yes || no;
+}
