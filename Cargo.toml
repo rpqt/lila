@@ -4,11 +4,11 @@ version = "0.0.1"
 edition = "2021"
 
 [dependencies]
-clap = { version = "4.3.0", features = ["derive"] }
-cranelift = "0.105.1"
-cranelift-jit = "0.105.1"
-cranelift-module = "0.105.1"
-cranelift-native = "0.105.1"
+clap = { version = "4.5.7", features = ["derive"] }
+cranelift = "0.108.1"
+cranelift-jit = "0.108.1"
+cranelift-module = "0.108.1"
+cranelift-native = "0.108.1"
 lazy_static = "1.4.0"
 pest = "2.7.4"
 pest_derive = "2.7.4"
