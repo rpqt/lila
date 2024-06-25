@@ -1,10 +1,9 @@
-use crate::typing::Type;
-use std::path::Path;
-
 pub mod expr;
-pub mod typed;
 
 pub use expr::Expr;
+
+use crate::typing::Type;
+use std::path::Path;
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum BinaryOperator {
@@ -36,6 +35,19 @@ pub struct Location {
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct ModulePath {
     components: Vec<String>,
+}
+
+impl ModulePath {
+    pub fn concat(lhs: &ModulePath, rhs: &ModulePath) -> ModulePath {
+        ModulePath {
+            components: Vec::from_iter(
+                lhs.components
+                    .iter()
+                    .chain(rhs.components.iter())
+                    .map(Clone::clone),
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for ModulePath {
@@ -135,6 +147,13 @@ impl Module {
             path,
             ..Default::default()
         }
+    }
+
+    pub fn full_func_path(&self, func: usize) -> ModulePath {
+        ModulePath::concat(
+            &self.path,
+            &ModulePath::from(self.functions[func].name.as_str()),
+        )
     }
 }
 

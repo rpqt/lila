@@ -4,12 +4,12 @@ use crate::{
         {expr::Expr, FunctionDefinition, Statement},
     },
     parsing,
-    typing::Type,
+    typing::{CheckedModule, Type},
 };
 use cranelift::{codegen::ir::UserFuncName, prelude::*};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, FuncId, FuncOrDataId, Linkage, Module};
-use std::{collections::HashMap, ops::Deref};
+use std::{collections::HashMap, fs, ops::Deref};
 
 /// The basic JIT class.
 pub struct JIT {
@@ -27,6 +27,9 @@ pub struct JIT {
 
     /// The module, with the jit backend, which manages the JIT'd functions.
     module: JITModule,
+
+    /// Whether to print CLIR during compilation
+    pub dump_clir: bool,
 }
 
 impl Default for JIT {
@@ -47,29 +50,30 @@ impl Default for JIT {
 
         let module = JITModule::new(builder);
 
+        let mut ctx = module.make_context();
+        ctx.set_disasm(true);
+
         Self {
             builder_context: FunctionBuilderContext::new(),
-            ctx: module.make_context(),
+            ctx,
             data_desc: DataDescription::new(),
             module,
+            dump_clir: false,
         }
     }
 }
 
 impl JIT {
     /// Compile source code into machine code.
-    pub fn compile(&mut self, input: &str, dump_clir: bool) -> Result<*const u8, String> {
+    pub fn compile(&mut self, input: &str, namespace: ModulePath) -> Result<*const u8, String> {
         // Parse the source code into an AST
-        let Ok(mut ast) = parsing::parse_as_module(input, ModulePath::from("globalmodule")) else {
-            return Err("Parsing error".to_string());
-        };
-
-        if let Err(e) = ast.type_check() {
-            return Err(e.to_string());
-        };
+        let ast = parsing::parse_as_module(input, namespace)
+            .map_err(|x| format!("Parsing error: {x}"))?
+            .type_check()
+            .map_err(|x| format!("Typing error: {x}"))?;
 
         // Translate the AST into Cranelift IR
-        self.translate(&ast, dump_clir)?;
+        self.translate(&ast)?;
 
         // Finalize the functions which we just defined, which resolves any
         // outstanding relocations (patching in addresses, now that they're
@@ -85,8 +89,20 @@ impl JIT {
         }
     }
 
+    pub fn compile_file(&mut self, path: &str) -> Result<*const u8, String> {
+        self.compile(
+            fs::read_to_string(path)
+                .map_err(|x| format!("Cannot open {}: {}", path, x))?
+                .as_str(),
+            AsRef::<std::path::Path>::as_ref(path).into(),
+        )
+    }
+
     /// Translate language AST into Cranelift IR.
-    fn translate(&mut self, ast: &ast::Module, dump_clir: bool) -> Result<(), String> {
+    fn translate(&mut self, ast: &CheckedModule) -> Result<(), String> {
+        // Dump contract-holding wrapper type
+        let ast = &ast.0;
+
         let mut signatures: Vec<Signature> = Vec::with_capacity(ast.functions.len());
         let mut func_ids: Vec<FuncId> = Vec::with_capacity(ast.functions.len());
 
@@ -96,7 +112,7 @@ impl JIT {
             let mut sig = self.module.make_signature();
 
             for param in &func.parameters {
-                assert!(param.typ != Type::Unit);
+                assert_ne!(param.typ, Type::Unit);
                 sig.params.append(&mut Vec::from(&param.typ));
             }
 
@@ -124,9 +140,9 @@ impl JIT {
                 .define_function(func_ids[i], &mut self.ctx)
                 .unwrap();
 
-            if dump_clir {
-                println!("// {}", func.name);
-                println!("{}", self.ctx.func.display());
+            if self.dump_clir {
+                println!("// {}", ast.full_func_path(i));
+                println!("{}", self.ctx.func);
             }
 
             self.module.clear_context(&mut self.ctx);
@@ -155,25 +171,28 @@ impl JIT {
         builder.seal_block(entry_block);
 
         // Walk the AST and declare all implicitly-declared variables.
-        let mut variables = HashMap::<String, Variable>::default(); // TODO: actually do this
+        let variables = HashMap::<String, Variable>::default(); // TODO: actually do this
 
-        // Add a variable for each parameter.
-        let param_values: Box<[Value]> = builder.block_params(entry_block).into();
-        assert!(param_values.len() == function.parameters.len());
-        for (i, param) in function.parameters.iter().enumerate() {
-            let var = Variable::from_u32(variables.len() as u32);
-            variables.insert(param.name.clone(), var);
-            let value = param_values[i];
-            builder.declare_var(var, param.typ.clone().into());
-            builder.def_var(var, value);
-        }
-
-        // Now translate the statements of the function body.
         let mut translator = FunctionTranslator {
             builder,
             variables,
             module: &mut self.module,
+            data_desc: &mut self.data_desc,
         };
+
+        // Add a variable for each parameter.
+        let param_values: Box<[Value]> = translator.builder.block_params(entry_block).into();
+        assert_eq!(param_values.len(), function.parameters.len());
+        for (i, param) in function.parameters.iter().enumerate() {
+            let var = Variable::from_u32(translator.variables.len() as u32);
+            translator.variables.insert(param.name.clone(), var);
+            let value = param_values[i];
+            let typ = translator.translate_type(&param.typ);
+            translator.builder.declare_var(var, typ);
+            translator.builder.def_var(var, value);
+        }
+
+        // Now translate the statements of the function body.
         for stmt in &function.body.statements {
             translator.translate_statement(stmt);
         }
@@ -189,24 +208,6 @@ impl JIT {
         // Tell the builder we're done with this function.
         translator.builder.finalize();
         Ok(())
-    }
-}
-
-impl From<crate::typing::Type> for types::Type {
-    fn from(value: crate::typing::Type) -> Self {
-        match value {
-            Type::Bool => types::I8,
-            Type::Int => types::I32,
-            Type::Float => types::F32,
-            Type::Unit => unreachable!(),
-            Type::Str => todo!(),
-            Type::Custom(_) => todo!(),
-            Type::Function {
-                params: _,
-                returns: _,
-            } => todo!(),
-            Type::Undefined => unreachable!(),
-        }
     }
 }
 
@@ -227,6 +228,7 @@ struct FunctionTranslator<'a> {
     builder: FunctionBuilder<'a>,
     variables: HashMap<String, Variable>,
     module: &'a mut JITModule,
+    data_desc: &'a mut DataDescription,
 }
 
 impl<'a> FunctionTranslator<'a> {
@@ -245,7 +247,8 @@ impl<'a> FunctionTranslator<'a> {
             Statement::DeclareStatement(name, expr) => {
                 let value = self.translate_expr(expr);
                 let variable = Variable::from_u32(self.variables.len() as u32);
-                self.builder.declare_var(variable, expr.ty().into());
+                self.builder
+                    .declare_var(variable, self.translate_type(&expr.ty()));
                 self.builder.def_var(variable, value);
                 self.variables.insert(name.clone(), variable);
                 Some(value)
@@ -303,7 +306,17 @@ impl<'a> FunctionTranslator<'a> {
             Expr::IntegerLiteral(imm) => self.builder.ins().iconst(types::I32, *imm),
             Expr::FloatLiteral(imm) => self.builder.ins().f64const(*imm),
 
-            Expr::StringLiteral(_) => todo!(),
+            Expr::StringLiteral(s) => {
+                let id = self.module.declare_anonymous_data(false, false).unwrap();
+                let bytes: Box<[u8]> = s.as_bytes().into();
+                self.data_desc.define(bytes);
+                self.module.define_data(id, self.data_desc).unwrap();
+                let gv = self.module.declare_data_in_func(id, self.builder.func);
+                self.data_desc.clear();
+                self.builder
+                    .ins()
+                    .global_value(self.module.isa().pointer_type(), gv)
+            }
 
             Expr::BinaryExpression {
                 lhs,
@@ -361,7 +374,7 @@ impl<'a> FunctionTranslator<'a> {
                 // so set up a parameter in the merge block, and we'll pass
                 // the return values to it from the branches.
                 self.builder
-                    .append_block_param(merge_block, typ.clone().into());
+                    .append_block_param(merge_block, self.translate_type(typ));
 
                 // Test the if condition and conditionally branch.
                 self.builder
@@ -454,12 +467,27 @@ impl<'a> FunctionTranslator<'a> {
 
                 let args: Vec<Value> = call.args.iter().map(|a| self.translate_expr(a)).collect();
 
-                // TODO: handle the return value of the function
                 let call_inst = self.builder.ins().call(func_ref, &args);
                 let results = self.builder.inst_results(call_inst);
                 Some(results[0])
             }
             _ => unimplemented!(),
+        }
+    }
+
+    fn translate_type(&self, value: &crate::typing::Type) -> types::Type {
+        match value {
+            Type::Bool => types::I8,
+            Type::Int => types::I32,
+            Type::Float => types::F32,
+            Type::Unit => unreachable!(),
+            Type::Str => self.module.isa().pointer_type(),
+            Type::Custom(_) => todo!(),
+            Type::Function {
+                params: _,
+                returns: _,
+            } => todo!(),
+            Type::Undefined => unreachable!(),
         }
     }
 }

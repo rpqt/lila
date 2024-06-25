@@ -7,6 +7,9 @@ use crate::ast::*;
 mod error;
 use crate::typing::error::{TypeError, TypeErrorKind};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Type {
     /// Not a real type, used for parsing pass
@@ -76,8 +79,10 @@ impl FunctionDefinition {
     }
 }
 
+pub struct CheckedModule(pub Module);
+
 impl Module {
-    pub fn type_check(&mut self) -> Result<(), TypeError> {
+    pub fn type_check(mut self) -> Result<CheckedModule, TypeError> {
         let mut ctx = TypingContext::new(self.path.clone());
         ctx.file = self.file.clone();
 
@@ -96,7 +101,7 @@ impl Module {
             ctx.variables.clear();
         }
 
-        Ok(())
+        Ok(CheckedModule(self))
     }
 }
 
