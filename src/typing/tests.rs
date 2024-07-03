@@ -1,33 +1,40 @@
 use crate::{
     ast::ModulePath,
-    parsing::parse_as_module,
-    typing::{
-        error::{TypeError, TypeErrorKind},
-        BinaryOperator, Type,
-    },
+    parsing::{DefaultParser, Parser},
+    typing::error::*,
+    typing::*,
 };
+
+#[cfg(test)]
+use pretty_assertions::assert_eq;
 
 #[test]
 fn addition_int_and_float() {
     let source = "fn add(a: int, b: float) int { a + b }";
-    let mut ast = parse_as_module(source, ModulePath::default()).unwrap();
+    let mut ast = DefaultParser::default()
+        .parse_as_module(source, ModulePath::default(), 0)
+        .unwrap();
     let res = ast.type_check();
-    assert!(res.is_err_and(|e| e.kind
-        == TypeErrorKind::InvalidBinaryOperator {
-            operator: BinaryOperator::Add,
-            lht: Type::Int,
-            rht: Type::Float
-        }));
+    assert!(res.is_err_and(|errors| errors.len() == 1
+        && matches!(errors[0].kind, TypeErrorKind::InvalidBinaryOperator { .. })));
 }
 
 #[test]
 fn return_int_instead_of_float() {
     let source = "fn add(a: int, b: int) float { a + b }";
-    let mut ast = parse_as_module(source, ModulePath::default()).unwrap();
+    let mut ast = DefaultParser::default()
+        .parse_as_module(source, ModulePath::default(), 0)
+        .unwrap();
     let res = ast.type_check();
-    assert!(res.is_err_and(|e| e.kind
-        == TypeErrorKind::BlockTypeDoesNotMatchFunctionType {
-            block_type: Type::Int,
-            function_type: Type::Float
-        }));
+    assert_eq!(
+        res,
+        Err(vec![TypeError {
+            file: None,
+            module: ModulePath::default(),
+            function: Some("add".to_string()),
+            kind: TypeErrorKind::BlockTypeDoesNotMatchFunctionType {
+                block_type: Type::Int,
+            }
+        }])
+    );
 }

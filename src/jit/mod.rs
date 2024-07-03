@@ -1,15 +1,17 @@
 use crate::{
     ast::{
-        self, BinaryOperator, ModulePath, UnaryOperator,
-        {expr::Expr, FunctionDefinition, Statement},
+        self, expr::BinaryExpression, BinaryOperator, Expr, FunctionDefinition, ModulePath,
+        ReturnStatement, SourceId, Statement, UnaryOperator,
     },
-    parsing,
-    typing::{CheckedModule, Type},
+    parsing::{DefaultParser, Parser},
+    typing::Type,
+    SourceCache,
 };
+use ariadne::Cache as _;
 use cranelift::{codegen::ir::UserFuncName, prelude::*};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, FuncId, FuncOrDataId, Linkage, Module};
-use std::{collections::HashMap, fs, ops::Deref};
+use std::collections::HashMap;
 
 /// The basic JIT class.
 pub struct JIT {
@@ -30,6 +32,9 @@ pub struct JIT {
 
     /// Whether to print CLIR during compilation
     pub dump_clir: bool,
+
+    /// Parser used to build the AST
+    pub parser: DefaultParser,
 }
 
 impl Default for JIT {
@@ -59,18 +64,34 @@ impl Default for JIT {
             data_desc: DataDescription::new(),
             module,
             dump_clir: false,
+            parser: DefaultParser::default(),
         }
     }
 }
 
 impl JIT {
     /// Compile source code into machine code.
-    pub fn compile(&mut self, input: &str, namespace: ModulePath) -> Result<*const u8, String> {
+    pub fn compile(
+        &mut self,
+        input: &str,
+        namespace: ModulePath,
+        id: SourceId,
+    ) -> Result<*const u8, String> {
+        let mut source_cache = (0u32, ariadne::Source::from(input));
+
         // Parse the source code into an AST
-        let ast = parsing::parse_as_module(input, namespace)
-            .map_err(|x| format!("Parsing error: {x}"))?
-            .type_check()
-            .map_err(|x| format!("Typing error: {x}"))?;
+        let mut ast = self
+            .parser
+            .parse_as_module(input, namespace, id)
+            .map_err(|x| format!("Parsing error: {x}"))?;
+
+        ast.type_check()
+            .map_err(|errors| {
+                errors
+                    .iter()
+                    .for_each(|e| e.to_report(&ast).eprint(&mut source_cache).unwrap());
+            })
+            .unwrap();
 
         // Translate the AST into Cranelift IR
         self.translate(&ast)?;
@@ -89,20 +110,24 @@ impl JIT {
         }
     }
 
-    pub fn compile_file(&mut self, path: &str) -> Result<*const u8, String> {
+    pub fn compile_file(
+        &mut self,
+        path: &str,
+        id: SourceId,
+        source_cache: &mut SourceCache,
+    ) -> Result<*const u8, String> {
         self.compile(
-            fs::read_to_string(path)
-                .map_err(|x| format!("Cannot open {}: {}", path, x))?
-                .as_str(),
+            source_cache
+                .fetch(&id)
+                .map(|s| s.text())
+                .map_err(|e| format!("{:?}", e))?,
             AsRef::<std::path::Path>::as_ref(path).into(),
+            id,
         )
     }
 
     /// Translate language AST into Cranelift IR.
-    fn translate(&mut self, ast: &CheckedModule) -> Result<(), String> {
-        // Dump contract-holding wrapper type
-        let ast = &ast.0;
-
+    fn translate(&mut self, ast: &ast::Module) -> Result<(), String> {
         let mut signatures: Vec<Signature> = Vec::with_capacity(ast.functions.len());
         let mut func_ids: Vec<FuncId> = Vec::with_capacity(ast.functions.len());
 
@@ -199,7 +224,7 @@ impl JIT {
 
         // Emit the final return instruction.
         if let Some(return_expr) = &function.body.value {
-            let return_value = translator.translate_expr(&return_expr);
+            let return_value = translator.translate_expr(&return_expr.expr);
             translator.builder.ins().return_(&[return_value]);
         } else {
             translator.builder.ins().return_(&[]);
@@ -234,18 +259,26 @@ struct FunctionTranslator<'a> {
 impl<'a> FunctionTranslator<'a> {
     fn translate_statement(&mut self, stmt: &Statement) -> Option<Value> {
         match stmt {
-            Statement::AssignStatement(name, expr) => {
+            Statement::AssignStatement {
+                lhs: name,
+                rhs: expr,
+                ..
+            } => {
                 // `def_var` is used to write the value of a variable. Note that
                 // variables can have multiple definitions. Cranelift will
                 // convert them into SSA form for itself automatically.
-                let new_value = self.translate_expr(expr);
+                let new_value = self.translate_expr(&expr.expr);
                 let variable = self.variables.get(name).unwrap();
                 self.builder.def_var(*variable, new_value);
                 Some(new_value)
             }
 
-            Statement::DeclareStatement(name, expr) => {
-                let value = self.translate_expr(expr);
+            Statement::DeclareStatement {
+                lhs: name,
+                rhs: expr,
+                ..
+            } => {
+                let value = self.translate_expr(&expr.expr);
                 let variable = Variable::from_u32(self.variables.len() as u32);
                 self.builder
                     .declare_var(variable, self.translate_type(&expr.ty()));
@@ -254,10 +287,12 @@ impl<'a> FunctionTranslator<'a> {
                 Some(value)
             }
 
-            Statement::ReturnStatement(maybe_expr) => {
+            Statement::ReturnStatement(ReturnStatement {
+                expr: maybe_expr, ..
+            }) => {
                 // TODO: investigate tail call
                 let values = if let Some(expr) = maybe_expr {
-                    vec![self.translate_expr(expr)]
+                    vec![self.translate_expr(&expr.expr)]
                 } else {
                     // XXX: urgh
                     Vec::with_capacity(0)
@@ -269,12 +304,16 @@ impl<'a> FunctionTranslator<'a> {
                 None
             }
 
-            Statement::CallStatement(call) => self.translate_call(call),
+            Statement::CallStatement { call, .. } => self.translate_call(call),
 
-            Statement::UseStatement(_) => todo!(),
+            Statement::UseStatement { .. } => todo!(),
 
-            Statement::IfStatement(cond, then_body) => {
-                let condition_value = self.translate_expr(cond);
+            Statement::IfStatement {
+                condition: cond,
+                then_block: then_body,
+                ..
+            } => {
+                let condition_value = self.translate_expr(&cond.expr);
 
                 let then_block = self.builder.create_block();
                 let merge_block = self.builder.create_block();
@@ -294,7 +333,7 @@ impl<'a> FunctionTranslator<'a> {
                 None
             }
 
-            Statement::WhileStatement(_, _) => todo!(),
+            Statement::WhileStatement { .. } => todo!(),
         }
     }
 
@@ -302,11 +341,11 @@ impl<'a> FunctionTranslator<'a> {
         match expr {
             Expr::UnitLiteral => unreachable!(),
 
-            Expr::BooleanLiteral(imm) => self.builder.ins().iconst(types::I8, i64::from(*imm)),
-            Expr::IntegerLiteral(imm) => self.builder.ins().iconst(types::I32, *imm),
-            Expr::FloatLiteral(imm) => self.builder.ins().f64const(*imm),
+            Expr::BooleanLiteral(imm, ..) => self.builder.ins().iconst(types::I8, i64::from(*imm)),
+            Expr::IntegerLiteral(imm, ..) => self.builder.ins().iconst(types::I32, *imm),
+            Expr::FloatLiteral(imm, ..) => self.builder.ins().f64const(*imm),
 
-            Expr::StringLiteral(s) => {
+            Expr::StringLiteral(s, ..) => {
                 let id = self.module.declare_anonymous_data(false, false).unwrap();
                 let bytes: Box<[u8]> = s.as_bytes().into();
                 self.data_desc.define(bytes);
@@ -318,14 +357,9 @@ impl<'a> FunctionTranslator<'a> {
                     .global_value(self.module.isa().pointer_type(), gv)
             }
 
-            Expr::BinaryExpression {
-                lhs,
-                op,
-                rhs,
-                typ: _,
-            } => {
-                let lhs_value = self.translate_expr(lhs);
-                let rhs_value = self.translate_expr(rhs);
+            Expr::BinaryExpression(BinaryExpression { lhs, rhs, op, .. }) => {
+                let lhs_value = self.translate_expr(&lhs.expr);
+                let rhs_value = self.translate_expr(&rhs.expr);
 
                 match (lhs.ty(), lhs.ty()) {
                     (Type::Int, Type::Int) => match op {
@@ -361,8 +395,9 @@ impl<'a> FunctionTranslator<'a> {
                 then_body,
                 else_body,
                 typ,
+                ..
             } => {
-                let condition_value = self.translate_expr(cond);
+                let condition_value = self.translate_expr(&cond.expr);
 
                 let then_block = self.builder.create_block();
                 let else_block = self.builder.create_block();
@@ -384,11 +419,11 @@ impl<'a> FunctionTranslator<'a> {
                 self.builder.switch_to_block(then_block);
                 self.builder.seal_block(then_block);
                 for stmt in &then_body.statements {
-                    self.translate_statement(&stmt);
+                    self.translate_statement(stmt);
                 }
 
                 let then_return_value = match &then_body.value {
-                    Some(val) => vec![self.translate_expr(val)],
+                    Some(val) => vec![self.translate_expr(&val.expr)],
                     None => Vec::with_capacity(0),
                 };
 
@@ -399,9 +434,9 @@ impl<'a> FunctionTranslator<'a> {
                 self.builder.seal_block(else_block);
                 // XXX: the else can be just an expression: do we always need to
                 // make a second branch in that case? Or leave it to cranelift?
-                let else_return_value = match **else_body {
+                let else_return_value = match else_body.expr {
                     Expr::UnitLiteral => Vec::with_capacity(0),
-                    _ => vec![self.translate_expr(else_body)],
+                    _ => vec![self.translate_expr(&else_body.expr)],
                 };
 
                 // Jump to the merge block, passing it the block return value.
@@ -420,8 +455,8 @@ impl<'a> FunctionTranslator<'a> {
                 phi
             }
 
-            Expr::UnaryExpression { op, inner } => {
-                let inner_value = self.translate_expr(inner);
+            Expr::UnaryExpression { op, inner, .. } => {
+                let inner_value = self.translate_expr(&inner.expr);
                 match op {
                     // XXX: This should not be a literal translation
                     UnaryOperator::Not => {
@@ -431,13 +466,13 @@ impl<'a> FunctionTranslator<'a> {
                 }
             }
 
-            Expr::Identifier { name, typ: _ } => {
+            Expr::Identifier { name, .. } => {
                 self.builder.use_var(*self.variables.get(name).unwrap())
             }
 
-            Expr::Call(call) => self.translate_call(call).unwrap(),
+            Expr::Call(call, ..) => self.translate_call(call).unwrap(),
 
-            Expr::Block(block) => self.translate_block(block).unwrap(),
+            Expr::Block(block, ..) => self.translate_block(block).unwrap(),
         }
     }
 
@@ -445,16 +480,16 @@ impl<'a> FunctionTranslator<'a> {
         for stmt in &block.statements {
             self.translate_statement(stmt);
         }
-        if let Some(block_value) = &block.value {
-            Some(self.translate_expr(block_value))
-        } else {
-            None
-        }
+
+        block
+            .value
+            .as_ref()
+            .map(|block_value| self.translate_expr(&block_value.expr))
     }
 
     fn translate_call(&mut self, call: &ast::Call) -> Option<Value> {
-        match call.callee.deref() {
-            Expr::Identifier { name, typ: _ } => {
+        match &call.callee.expr {
+            Expr::Identifier { name, .. } => {
                 let func_ref = if let Some(func_or_data_id) = self.module.get_name(name.as_ref()) {
                     if let FuncOrDataId::Func(func_id) = func_or_data_id {
                         self.module.declare_func_in_func(func_id, self.builder.func)
@@ -465,7 +500,11 @@ impl<'a> FunctionTranslator<'a> {
                     todo!()
                 };
 
-                let args: Vec<Value> = call.args.iter().map(|a| self.translate_expr(a)).collect();
+                let args: Vec<Value> = call
+                    .args
+                    .iter()
+                    .map(|a| self.translate_expr(&a.expr))
+                    .collect();
 
                 let call_inst = self.builder.ins().call(func_ref, &args);
                 let results = self.builder.inst_results(call_inst);

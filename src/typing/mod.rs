@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 
+use BinaryExpression;
+use ReturnStatement;
+
 use crate::ast::ModulePath;
 use crate::ast::*;
 
 mod error;
-use crate::typing::error::{TypeError, TypeErrorKind};
+use crate::typing::error::{TypeAndSpan, TypeError, TypeErrorKind};
 
 #[cfg(test)]
 mod tests;
@@ -62,11 +65,11 @@ impl From<&str> for Type {
 #[derive(Debug, PartialEq, Clone)]
 pub struct Signature(Vec<Type>, Type);
 
-impl Into<Type> for Signature {
-    fn into(self) -> Type {
+impl From<Signature> for Type {
+    fn from(val: Signature) -> Self {
         Type::Function {
-            params: self.0,
-            returns: Box::new(self.1),
+            params: val.0,
+            returns: Box::new(val.1),
         }
     }
 }
@@ -79,12 +82,13 @@ impl FunctionDefinition {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub struct CheckedModule(pub Module);
 
 impl Module {
-    pub fn type_check(mut self) -> Result<CheckedModule, TypeError> {
+    pub fn type_check(&mut self) -> Result<(), Vec<TypeError>> {
         let mut ctx = TypingContext::new(self.path.clone());
-        ctx.file = self.file.clone();
+        ctx.file.clone_from(&self.file);
 
         // Register all function signatures
         for func in &self.functions {
@@ -95,13 +99,21 @@ impl Module {
 
         // TODO: add signatures of imported functions (even if they have not been checked)
 
+        let mut errors = Vec::new();
+
         // Type-check the function bodies and complete all type placeholders
         for func in &mut self.functions {
-            func.typ(&mut ctx)?;
+            if let Err(e) = func.typ(&mut ctx) {
+                errors.push(e);
+            };
             ctx.variables.clear();
         }
 
-        Ok(CheckedModule(self))
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -128,6 +140,15 @@ impl TypingContext {
             variables: Default::default(),
         }
     }
+
+    pub fn make_error(&self, kind: TypeErrorKind) -> TypeError {
+        TypeError {
+            kind,
+            file: self.file.clone(),
+            module: self.module.clone(),
+            function: self.function.clone(),
+        }
+    }
 }
 
 /// Trait for nodes which have a deducible type.
@@ -148,40 +169,13 @@ impl TypeCheck for FunctionDefinition {
 
         let body_type = self.body.typ(ctx)?;
 
-        // If the return type is not specified, it is unit.
-        if self.return_type.is_none() {
-            self.return_type = Some(Type::Unit)
-        }
-
         // Check coherence with the body's type.
-        if *self.return_type.as_ref().unwrap() != body_type {
-            return Err(TypeError::builder()
-                .context(ctx)
-                .kind(TypeErrorKind::BlockTypeDoesNotMatchFunctionType {
+        if *self.return_type.as_ref().unwrap_or(&Type::Unit) != body_type {
+            return Err(
+                ctx.make_error(TypeErrorKind::BlockTypeDoesNotMatchFunctionType {
                     block_type: body_type.clone(),
-                    function_type: self.return_type.as_ref().unwrap().clone(),
-                })
-                .build());
-        }
-
-        // Check coherence with return statements.
-
-        for statement in &mut self.body.statements {
-            if let Statement::ReturnStatement(value) = statement {
-                let ret_type = match value {
-                    Some(expr) => expr.typ(ctx)?,
-                    None => Type::Unit,
-                };
-                if ret_type != *self.return_type.as_ref().unwrap() {
-                    return Err(TypeError::builder()
-                        .context(ctx)
-                        .kind(TypeErrorKind::ReturnTypeDoesNotMatchFunctionType {
-                            function_type: self.return_type.as_ref().unwrap().clone(),
-                            return_type: ret_type.clone(),
-                        })
-                        .build());
-                }
-            }
+                }),
+            );
         }
 
         Ok(self.return_type.clone().unwrap())
@@ -190,79 +184,65 @@ impl TypeCheck for FunctionDefinition {
 
 impl TypeCheck for Block {
     fn typ(&mut self, ctx: &mut TypingContext) -> Result<Type, TypeError> {
-        let mut return_typ: Option<Type> = None;
-
         // Check declarations and assignments.
         for statement in &mut self.statements {
             match statement {
-                Statement::DeclareStatement(ident, expr) => {
+                Statement::DeclareStatement {
+                    lhs: ident,
+                    rhs: expr,
+                    ..
+                } => {
                     let typ = expr.typ(ctx)?;
                     if let Some(_typ) = ctx.variables.insert(ident.clone(), typ.clone()) {
                         // TODO: Shadowing? (illegal for now)
-                        return Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::VariableRedeclaration)
-                            .build());
+                        return Err(ctx.make_error(TypeErrorKind::VariableRedeclaration));
                     }
                 }
-                Statement::AssignStatement(ident, expr) => {
+                Statement::AssignStatement {
+                    lhs: ident,
+                    rhs: expr,
+                    ..
+                } => {
                     let rhs_typ = expr.typ(ctx)?;
                     let Some(lhs_typ) = ctx.variables.get(ident) else {
-                        return Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::AssignUndeclared)
-                            .build());
+                        return Err(ctx.make_error(TypeErrorKind::AssignUndeclared));
                     };
 
                     // Ensure same type on both sides.
                     if rhs_typ != *lhs_typ {
-                        return Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::AssignmentMismatch {
-                                lht: lhs_typ.clone(),
-                                rht: rhs_typ.clone(),
-                            })
-                            .build());
+                        return Err(ctx.make_error(TypeErrorKind::AssignmentMismatch {
+                            lht: lhs_typ.clone(),
+                            rht: rhs_typ.clone(),
+                        }));
                     }
                 }
-                Statement::ReturnStatement(maybe_expr) => {
-                    let expr_typ = if let Some(expr) = maybe_expr {
-                        expr.typ(ctx)?
-                    } else {
-                        Type::Unit
-                    };
-                    if let Some(typ) = &return_typ {
-                        if expr_typ != *typ {
-                            return Err(TypeError::builder()
-                                .context(ctx)
-                                .kind(TypeErrorKind::ReturnStatementsMismatch)
-                                .build());
-                        }
-                    } else {
-                        return_typ = Some(expr_typ.clone());
-                    }
+                Statement::ReturnStatement(return_stmt) => {
+                    return_stmt.typ(ctx)?;
                 }
-                Statement::CallStatement(call) => {
+                Statement::CallStatement { call, span: _ } => {
                     call.typ(ctx)?;
                 }
-                Statement::UseStatement(_path) => {
+                Statement::UseStatement { .. } => {
                     // TODO: import the signatures (and types)
+                    todo!()
                 }
-                Statement::IfStatement(cond, block) => {
+                Statement::IfStatement {
+                    condition: cond,
+                    then_block: block,
+                    ..
+                } => {
                     if cond.typ(ctx)? != Type::Bool {
-                        return Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::ConditionIsNotBool)
-                            .build());
+                        return Err(ctx.make_error(TypeErrorKind::ConditionIsNotBool));
                     }
                     block.typ(ctx)?;
                 }
-                Statement::WhileStatement(cond, block) => {
+                Statement::WhileStatement {
+                    condition: cond,
+                    loop_block: block,
+                    span: _,
+                } => {
                     if cond.typ(ctx)? != Type::Bool {
-                        return Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::ConditionIsNotBool)
-                            .build());
+                        return Err(ctx.make_error(TypeErrorKind::ConditionIsNotBool));
                     }
                     block.typ(ctx)?;
                 }
@@ -277,25 +257,19 @@ impl TypeCheck for Block {
             self.typ = Type::Unit;
             Ok(Type::Unit)
         }
-
-        // TODO/FIXME: find a way to return `return_typ` so that the
-        // top-level block (the function) can check if this return type
-        // (and eventually those from other block) matches the type of
-        // the function.
     }
 }
 
 impl TypeCheck for Call {
     fn typ(&mut self, ctx: &mut TypingContext) -> Result<Type, TypeError> {
-        match &mut *self.callee {
-            Expr::Identifier { name, typ } => {
+        match &mut self.callee.expr {
+            Expr::Identifier { name, typ, .. } => {
                 let signature = match ctx.functions.get(name) {
                     Some(sgn) => sgn.clone(),
                     None => {
-                        return Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::UnknownFunctionCalled(name.clone()))
-                            .build())
+                        return Err(
+                            ctx.make_error(TypeErrorKind::UnknownFunctionCalled(name.clone()))
+                        )
                     }
                 };
 
@@ -315,10 +289,7 @@ impl TypeCheck for Call {
                 if args_types == *params_types {
                     Ok(self.typ.clone())
                 } else {
-                    Err(TypeError::builder()
-                        .context(ctx)
-                        .kind(TypeErrorKind::WrongFunctionArguments)
-                        .build())
+                    Err(ctx.make_error(TypeErrorKind::WrongFunctionArguments))
                 }
             }
             _ => unimplemented!("cannot call on expression other than identifier"),
@@ -329,36 +300,40 @@ impl TypeCheck for Call {
 impl TypeCheck for Expr {
     fn typ(&mut self, ctx: &mut TypingContext) -> Result<Type, TypeError> {
         match self {
-            Expr::Identifier { name, typ } => {
+            Expr::Identifier { name, typ, .. } => {
                 if let Some(ty) = ctx.variables.get(name) {
                     *typ = ty.clone();
                     Ok(typ.clone())
                 } else {
-                    Err(TypeError::builder()
-                        .context(ctx)
-                        .kind(TypeErrorKind::UnknownIdentifier {
-                            identifier: name.clone(),
-                        })
-                        .build())
+                    Err(ctx.make_error(TypeErrorKind::UnknownIdentifier {
+                        identifier: name.clone(),
+                    }))
                 }
             }
-            Expr::BooleanLiteral(_) => Ok(Type::Bool),
-            Expr::IntegerLiteral(_) => Ok(Type::Int),
-            Expr::FloatLiteral(_) => Ok(Type::Float),
-            Expr::UnaryExpression { op, inner } => {
+            Expr::BooleanLiteral(..) => Ok(Type::Bool),
+            Expr::IntegerLiteral(..) => Ok(Type::Int),
+            Expr::FloatLiteral(..) => Ok(Type::Float),
+            Expr::UnaryExpression { op, inner, .. } => {
                 let inner_type = &inner.typ(ctx)?;
                 match (&op, inner_type) {
                     (UnaryOperator::Not, Type::Bool) => Ok(Type::Bool),
-                    _ => Err(TypeError::builder()
-                        .context(ctx)
-                        .kind(TypeErrorKind::InvalidUnaryOperator {
-                            operator: *op,
-                            inner: inner_type.clone(),
-                        })
-                        .build()),
+                    _ => Err(ctx.make_error(TypeErrorKind::InvalidUnaryOperator {
+                        operator: *op,
+                        inner: inner_type.clone(),
+                    })),
                 }
             }
-            Expr::BinaryExpression { lhs, op, rhs, typ } => {
+            Expr::BinaryExpression(BinaryExpression {
+                lhs,
+                op,
+                rhs,
+                typ,
+                op_span,
+            }) => {
+                let operator = error::BinOpAndSpan {
+                    op: op.clone(),
+                    span: *op_span,
+                };
                 let ty = match op {
                     BinaryOperator::Add
                     | BinaryOperator::Sub
@@ -368,32 +343,39 @@ impl TypeCheck for Expr {
                     | BinaryOperator::Or => {
                         let left_type = &lhs.typ(ctx)?;
                         let right_type = &rhs.typ(ctx)?;
+
                         match (left_type, right_type) {
                             (Type::Int, Type::Int) => Ok(Type::Int),
                             (Type::Float, Type::Float) => Ok(Type::Float),
                             (Type::Bool, Type::Bool) => Ok(Type::Bool),
-                            (_, _) => Err(TypeError::builder()
-                                .context(ctx)
-                                .kind(TypeErrorKind::InvalidBinaryOperator {
-                                    operator: op.clone(),
-                                    lht: left_type.clone(),
-                                    rht: right_type.clone(),
-                                })
-                                .build()),
+                            (_, _) => Err(ctx.make_error(TypeErrorKind::InvalidBinaryOperator {
+                                operator,
+                                lhs: TypeAndSpan {
+                                    ty: left_type.clone(),
+                                    span: lhs.span,
+                                },
+                                rhs: TypeAndSpan {
+                                    ty: right_type.clone(),
+                                    span: rhs.span,
+                                },
+                            })),
                         }
                     }
                     BinaryOperator::Equal | BinaryOperator::NotEqual => {
                         let lhs_type = lhs.typ(ctx)?;
                         let rhs_type = rhs.typ(ctx)?;
                         if lhs_type != rhs_type {
-                            return Err(TypeError::builder()
-                                .context(ctx)
-                                .kind(TypeErrorKind::InvalidBinaryOperator {
-                                    operator: op.clone(),
-                                    lht: lhs_type.clone(),
-                                    rht: rhs_type.clone(),
-                                })
-                                .build());
+                            return Err(ctx.make_error(TypeErrorKind::InvalidBinaryOperator {
+                                operator,
+                                lhs: TypeAndSpan {
+                                    ty: lhs_type.clone(),
+                                    span: lhs.span,
+                                },
+                                rhs: TypeAndSpan {
+                                    ty: rhs_type.clone(),
+                                    span: rhs.span,
+                                },
+                            }));
                         }
                         Ok(Type::Bool)
                     }
@@ -402,14 +384,17 @@ impl TypeCheck for Expr {
                         let rhs_type = lhs.typ(ctx)?;
                         match (&lhs_type, &rhs_type) {
                             (Type::Int, Type::Int) => Ok(Type::Int),
-                            _ => Err(TypeError::builder()
-                                .context(ctx)
-                                .kind(TypeErrorKind::InvalidBinaryOperator {
-                                    operator: op.clone(),
-                                    lht: lhs_type.clone(),
-                                    rht: rhs_type.clone(),
-                                })
-                                .build()),
+                            _ => Err(ctx.make_error(TypeErrorKind::InvalidBinaryOperator {
+                                operator,
+                                lhs: TypeAndSpan {
+                                    ty: lhs_type.clone(),
+                                    span: lhs.span,
+                                },
+                                rhs: TypeAndSpan {
+                                    ty: rhs_type.clone(),
+                                    span: rhs.span,
+                                },
+                            })),
                         }
                     }
                 };
@@ -427,18 +412,12 @@ impl TypeCheck for Expr {
                 typ,
             } => {
                 if cond.typ(ctx)? != Type::Bool {
-                    Err(TypeError::builder()
-                        .context(ctx)
-                        .kind(TypeErrorKind::ConditionIsNotBool)
-                        .build())
+                    Err(ctx.make_error(TypeErrorKind::ConditionIsNotBool))
                 } else {
                     let then_body_type = then_body.typ(ctx)?;
                     let else_type = else_body.typ(ctx)?;
                     if then_body_type != else_type {
-                        Err(TypeError::builder()
-                            .context(ctx)
-                            .kind(TypeErrorKind::IfElseMismatch)
-                            .build())
+                        Err(ctx.make_error(TypeErrorKind::IfElseMismatch))
                     } else {
                         // XXX: opt: return ref to avoid cloning
                         *typ = then_body_type.clone();
@@ -447,5 +426,41 @@ impl TypeCheck for Expr {
                 }
             }
         }
+    }
+}
+
+impl TypeCheck for ReturnStatement {
+    fn typ(&mut self, ctx: &mut TypingContext) -> Result<Type, TypeError> {
+        let ty = if let Some(expr) = &mut self.expr {
+            expr.typ(ctx)?
+        } else {
+            Type::Unit
+        };
+
+        // Check if the returned type is coherent with the function's signature
+        let func_type = &ctx.functions.get(ctx.function.as_ref().unwrap()).unwrap().1;
+        if ty != *func_type {
+            return Err(
+                ctx.make_error(TypeErrorKind::ReturnTypeDoesNotMatchFunctionType {
+                    return_expr: self.expr.as_ref().map(|e| TypeAndSpan {
+                        ty: ty.clone(),
+                        span: e.span,
+                    }),
+                    return_stmt: TypeAndSpan {
+                        ty: ty.clone(),
+                        span: self.span,
+                    },
+                }),
+            );
+        };
+
+        Ok(ty)
+    }
+}
+
+impl TypeCheck for SExpr {
+    #[inline]
+    fn typ(&mut self, ctx: &mut TypingContext) -> Result<Type, TypeError> {
+        self.expr.typ(ctx)
     }
 }
