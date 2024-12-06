@@ -1,6 +1,3 @@
-use std::fs;
-use std::path::Path;
-
 use expr::BinaryExpression;
 use pest::iterators::Pair;
 use pest::pratt_parser::PrattParser;
@@ -38,14 +35,6 @@ pub struct Parser {
 }
 
 impl crate::parsing::Parser for Parser {
-    fn parse_file(&mut self, path: &Path, id: SourceId) -> anyhow::Result<Module> {
-        let source = fs::read_to_string(path)?;
-        let module_path = ModulePath::from(path);
-        let mut module = self.parse_as_module(&source, module_path, id)?;
-        module.file = Some(path.to_owned());
-        Ok(module)
-    }
-
     fn parse_as_module(
         &mut self,
         source: &str,
