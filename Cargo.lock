@@ -718,6 +718,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-lila"
 version = "0.0.1"
+source = "git+https://git.sr.ht/~rpqt/tree-sitter-lila?branch=main#ef984491f7d650f910f65605bd07ad3bf34484b9"
 dependencies = [
  "cc",
  "tree-sitter 0.20.10",

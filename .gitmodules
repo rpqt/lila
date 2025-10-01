@@ -1,3 +1,0 @@
-[submodule "tree-sitter-lila"]
-	path = tree-sitter-lila
-	url = git@git.sr.ht:~rpqt/tree-sitter-lila
