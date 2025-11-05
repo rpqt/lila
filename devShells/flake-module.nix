@@ -11,6 +11,9 @@
           pkgs.nixfmt-rfc-style
           pkgs.cargo
           pkgs.rust-analyzer
+          pkgs.rustc
+          pkgs.clippy
+          pkgs.rustfmt
         ];
       };
     };
