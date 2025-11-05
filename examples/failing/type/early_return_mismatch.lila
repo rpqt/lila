@@ -1,0 +1,4 @@
+fn return_float_early_instead_of_int(a: int, b: float) int {
+	return b;
+	a
+}

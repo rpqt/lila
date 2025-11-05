@@ -1,0 +1,3 @@
+fn add_int_and_float(a: int, b: float) int {
+	a + b
+}

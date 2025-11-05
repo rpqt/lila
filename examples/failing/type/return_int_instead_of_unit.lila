@@ -1,0 +1,3 @@
+fn return_int_instead_of_unit(a: int) {
+	a
+}

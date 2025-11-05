@@ -1,0 +1,3 @@
+fn add_int_expect_float(a: int, b: int) float {
+	a + b
+}
