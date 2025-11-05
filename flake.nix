@@ -26,10 +26,15 @@
         let
           craneLib = crane.mkLib pkgs;
 
-          pestFilter = path: _type: (builtins.match ".*\.pest$" path) != null;
-          sourceFilter = path: type: (craneLib.filterCargoSources path type) || (pestFilter path type);
+          sourceFilter =
+            path: type:
+            builtins.any (suffix: lib.hasSuffix suffix path) [
+              ".pest"
+            ]
+            || (craneLib.filterCargoSources path type);
 
           lilac-crate = craneLib.buildPackage ({
+            pname = "lilac";
             src = lib.cleanSourceWith {
               src = ./.;
               filter = sourceFilter;

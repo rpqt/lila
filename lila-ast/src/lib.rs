@@ -1,10 +1,10 @@
 pub mod expr;
+pub mod typing;
 
 pub use expr::{BinaryExpression, Expr, SExpr};
 
 use crate::typing::Type;
 
-use ariadne;
 use std::{fmt::Display, path::Path};
 
 #[derive(Debug, PartialEq, Clone)]
@@ -54,6 +54,7 @@ pub struct Span {
     pub end: usize,
 }
 
+#[cfg(feature = "ariadne")]
 impl ariadne::Span for Span {
     type SourceId = SourceId;
 

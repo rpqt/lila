@@ -1,16 +1,17 @@
-use crate::{
-    ast::{
-        self, expr::BinaryExpression, BinaryOperator, Expr, FunctionDefinition, ModulePath,
-        ReturnStatement, SourceId, Statement, UnaryOperator,
-    },
-    parsing::{DefaultParser, Parser},
-    typing::Type,
-    SourceCache,
-};
 use ariadne::Cache as _;
 use cranelift::{codegen::ir::UserFuncName, prelude::*};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, FuncId, FuncOrDataId, Linkage, Module};
+use lila::report::ToReport as _;
+use lila::source::SourceCache;
+use lila_ast as ast;
+use lila_ast::typing::{self, Type};
+use lila_ast::{
+    expr::BinaryExpression, BinaryOperator, Expr, FunctionDefinition, ModulePath, ReturnStatement,
+    SourceId, Statement, UnaryOperator,
+};
+use lila_checking::TypeCheckModule as _;
+use lila_parsing::{DefaultParser, Parser};
 use std::collections::HashMap;
 
 /// The basic JIT class.
@@ -44,7 +45,7 @@ impl Default for JIT {
         flag_builder.set("is_pic", "false").unwrap();
 
         let isa_builder = cranelift_native::builder().unwrap_or_else(|msg| {
-            panic!("host machine is not supported: {}", msg);
+            panic!("host machine is not supported: {msg}");
         });
 
         let isa = isa_builder
@@ -137,12 +138,12 @@ impl JIT {
 
             for param in &func.parameters {
                 assert_ne!(param.typ, Type::Unit);
-                sig.params.append(&mut Vec::from(&param.typ));
+                sig.params.append(&mut to_abi_params(&param.typ));
             }
 
             if let Some(return_type) = &func.return_type {
                 if *return_type != Type::Unit {
-                    sig.returns = return_type.into();
+                    sig.returns = to_abi_params(return_type);
                 }
             };
 
@@ -235,14 +236,12 @@ impl JIT {
     }
 }
 
-impl From<&Type> for Vec<AbiParam> {
-    fn from(value: &Type) -> Self {
-        match value {
-            Type::Bool => vec![AbiParam::new(types::I8)],
-            Type::Int => vec![AbiParam::new(types::I32)],
-            Type::Float => vec![AbiParam::new(types::F32)],
-            _ => unimplemented!(),
-        }
+fn to_abi_params(value: &Type) -> Vec<AbiParam> {
+    match value {
+        Type::Bool => vec![AbiParam::new(types::I8)],
+        Type::Int => vec![AbiParam::new(types::I32)],
+        Type::Float => vec![AbiParam::new(types::F32)],
+        _ => unimplemented!(),
     }
 }
 

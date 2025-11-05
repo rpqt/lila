@@ -1,5 +1,5 @@
-use crate::ast::*;
 use crate::typing::Type;
+use crate::*;
 
 #[derive(Debug, PartialEq)]
 pub struct SExpr {

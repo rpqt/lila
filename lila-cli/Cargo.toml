@@ -1,0 +1,22 @@
+[package]
+name = "lila-cli"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0.86"
+ariadne = "0.4.1"
+clap = { version = "4.5.7", features = ["derive"] }
+lila = { path = "../lila" }
+lila-ast = { path = "../lila-ast", features = ["ariadne"] }
+lila-checking = { path = "../lila-checking" }
+lila-jit = { path = "../lila-jit" }
+lila-parsing = { path = "../lila-parsing" }
+
+[dev-dependencies]
+pretty_assertions = "1.4.0"
+
+[[bin]]
+name = "lilac"
+path = "src/main.rs"
+

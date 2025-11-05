@@ -1,5 +1,5 @@
-use crate::ast::SourceId;
 use ariadne::FileCache;
+use lila_ast::SourceId;
 
 pub struct SourceCache {
     pub paths: Vec<std::path::PathBuf>,

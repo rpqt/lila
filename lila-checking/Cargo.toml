@@ -1,0 +1,11 @@
+[package]
+name = "lila-checking"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+lila-ast = { path = "../lila-ast" }
+
+[dev-dependencies]
+lila-parsing = { path = "../lila-parsing" }
+pretty_assertions = "1.4.0"

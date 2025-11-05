@@ -1,18 +1,15 @@
-pub mod ast;
-pub mod jit;
-pub mod parsing;
-pub mod source;
-pub mod typing;
-
 use std::default::Default;
 use std::io::Write as _;
 use std::path::PathBuf;
 
 use clap::{Parser as ClapParser, Subcommand};
 
-use crate::ast::Module;
-use crate::parsing::Parser;
-use crate::source::SourceCache;
+use lila::report::ToReport;
+use lila::source::SourceCache;
+use lila_ast::Module;
+use lila_checking::TypeCheckModule;
+use lila_jit as jit;
+use lila_parsing::{DefaultParser as LilaParser, Parser as _};
 
 /// Experimental compiler for lila
 #[derive(ClapParser, Debug)]
@@ -59,13 +56,13 @@ enum Commands {
 }
 
 fn parse(files: &[String]) -> Vec<Module> {
-    let mut parser = parsing::DefaultParser::default();
+    let mut parser = LilaParser::default();
     let paths = files.iter().map(std::path::Path::new);
     paths
         .enumerate()
         .map(|(i, path)| match parser.parse_file(path, i as u32) {
             Ok(module) => module,
-            Err(e) => panic!("Parsing error: {:#?}", e),
+            Err(e) => panic!("Parsing error: {e:#?}"),
         })
         .collect()
 }

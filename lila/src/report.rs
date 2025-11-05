@@ -1,64 +1,14 @@
 use ariadne::{ColorGenerator, Fmt, Label, Report, ReportKind, Span as _};
-use std::fmt::Debug;
+use lila_ast::typing::error::{TypeError, TypeErrorKind};
+use lila_ast::typing::Type;
+use lila_ast::{Module, Span};
 
-use super::{Span, UnaryOperator};
-use crate::typing::{BinaryOperator, Identifier, ModulePath, Type};
-
-#[derive(Debug, PartialEq)]
-pub struct TypeError {
-    pub file: Option<std::path::PathBuf>,
-    pub module: ModulePath,
-    pub function: Option<String>,
-    pub kind: TypeErrorKind,
+pub trait ToReport {
+    fn to_report(&self, ast: &Module) -> Report<Span>;
 }
 
-#[derive(PartialEq, Debug)]
-pub struct TypeAndSpan {
-    pub ty: Type,
-    pub span: Span,
-}
-
-#[derive(PartialEq, Debug)]
-pub struct BinOpAndSpan {
-    pub op: BinaryOperator,
-    pub span: Span,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum TypeErrorKind {
-    InvalidBinaryOperator {
-        operator: BinOpAndSpan,
-        lhs: TypeAndSpan,
-        rhs: TypeAndSpan,
-    },
-    BlockTypeDoesNotMatchFunctionType {
-        block_type: Type,
-    },
-    ReturnTypeDoesNotMatchFunctionType {
-        return_expr: Option<TypeAndSpan>,
-        return_stmt: TypeAndSpan,
-    },
-    UnknownIdentifier {
-        identifier: String,
-    },
-    AssignmentMismatch {
-        lht: Type,
-        rht: Type,
-    },
-    AssignUndeclared,
-    VariableRedeclaration,
-    UnknownFunctionCalled(Identifier),
-    WrongFunctionArguments,
-    ConditionIsNotBool,
-    IfElseMismatch,
-    InvalidUnaryOperator {
-        operator: UnaryOperator,
-        inner: Type,
-    },
-}
-
-impl TypeError {
-    pub fn to_report(&self, ast: &crate::ast::Module) -> Report<Span> {
+impl ToReport for TypeError {
+    fn to_report(&self, ast: &Module) -> Report<Span> {
         let mut colors = ColorGenerator::new();
         let c0 = colors.next();
         let c1 = colors.next();
@@ -85,6 +35,7 @@ impl TypeError {
                             .with_color(c2)
                             .with_order(1),
                     ])
+                    // TODO: add hint for conversion
                     .finish()
             }
 
@@ -129,7 +80,7 @@ impl TypeError {
                 if let Some(span) = function.return_type_span {
                     report.add_label(
                         Label::new(span)
-                            .with_message(format!("The signature shows {}", func_return_type_text))
+                            .with_message(format!("The signature shows {func_return_type_text}"))
                             .with_color(signature_color),
                     );
                 }

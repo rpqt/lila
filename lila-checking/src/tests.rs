@@ -1,11 +1,7 @@
-use crate::{
-    ast::ModulePath,
-    parsing::{DefaultParser, Parser},
-    typing::error::*,
-    typing::*,
-};
-
-#[cfg(test)]
+use crate::TypeCheckModule;
+use lila_ast::typing::{error::*, Type};
+use lila_ast::ModulePath;
+use lila_parsing::{DefaultParser, Parser};
 use pretty_assertions::assert_eq;
 
 #[test]

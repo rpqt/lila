@@ -1,14 +1,12 @@
-use expr::BinaryExpression;
+use lila_ast::typing::Type;
 use pest::iterators::Pair;
 use pest::pratt_parser::PrattParser;
 use pest::Parser as PestParser;
-use ReturnStatement;
 
-use crate::ast::*;
-use crate::typing::Type;
+use lila_ast::*;
 
 #[derive(pest_derive::Parser)]
-#[grammar = "parsing/backend/pest/grammar.pest"]
+#[grammar = "src/backend/pest/grammar.pest"]
 struct LilaParser;
 
 use lazy_static;
@@ -34,7 +32,7 @@ pub struct Parser {
     source: SourceId,
 }
 
-impl crate::parsing::Parser for Parser {
+impl crate::Parser for Parser {
     fn parse_as_module(
         &mut self,
         source: &str,

@@ -3,9 +3,9 @@ use pretty_assertions::assert_eq;
 
 #[test]
 fn test_addition_function() {
-    use crate::ast::*;
-    use crate::parsing::*;
-    use crate::typing::*;
+    use crate::*;
+    use lila_ast::typing::*;
+    use lila_ast::*;
 
     let source = "fn add(a: int, b: int) int { a + b }";
     let path = ModulePath::from("test");

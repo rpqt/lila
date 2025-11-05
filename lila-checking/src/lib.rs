@@ -1,87 +1,21 @@
-mod error;
-
-use crate::ast::*;
-use crate::typing::error::{TypeAndSpan, TypeError, TypeErrorKind};
 use std::collections::HashMap;
-use std::fmt::Display;
+
+use lila_ast::typing::error::{BinOpAndSpan, TypeAndSpan, TypeError, TypeErrorKind};
+use lila_ast::typing::{Signature, Type};
+use lila_ast::*;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, PartialEq, Clone)]
-pub enum Type {
-    /// Not a real type, used for parsing pass
-    Undefined,
-    Bool,
-    Int,
-    Float,
-    Unit,
-    Str,
-    Function {
-        params: Vec<Type>,
-        returns: Box<Type>,
-    },
-    Custom(Identifier),
-}
-
-impl Display for Type {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Type::Undefined => f.write_str("UNDEFINED"),
-            Type::Bool => f.write_str("Bool"),
-            Type::Int => f.write_str("Int"),
-            Type::Float => f.write_str("Float"),
-            Type::Unit => f.write_str("Unit"),
-            Type::Str => f.write_str("Str"),
-            Type::Custom(identifier) => f.write_str(identifier),
-            Type::Function { params, returns } => {
-                f.write_str("Fn(")?;
-                for param in params {
-                    f.write_fmt(format_args!("{}, ", param))?;
-                }
-                f.write_str(") -> ")?;
-                f.write_fmt(format_args!("{}", returns))
-            }
-        }
-    }
-}
-
-impl From<&str> for Type {
-    fn from(value: &str) -> Self {
-        match value {
-            "int" => Type::Int,
-            "float" => Type::Float,
-            "bool" => Type::Bool,
-            _ => Type::Custom(Identifier::from(value)),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Clone)]
-pub struct Signature(Vec<Type>, Type);
-
-impl From<Signature> for Type {
-    fn from(val: Signature) -> Self {
-        Type::Function {
-            params: val.0,
-            returns: Box::new(val.1),
-        }
-    }
-}
-
-impl FunctionDefinition {
-    fn signature(&self) -> Signature {
-        let return_type = self.return_type.clone().unwrap_or(Type::Unit);
-        let params_types = self.parameters.iter().map(|p| p.typ.clone()).collect();
-        Signature(params_types, return_type)
-    }
-}
-
 #[derive(Debug, PartialEq)]
 pub struct CheckedModule(pub Module);
 
-impl Module {
-    pub fn type_check(&mut self) -> Result<(), Vec<TypeError>> {
+pub trait TypeCheckModule {
+    fn type_check(&mut self) -> Result<(), Vec<TypeError>>;
+}
+
+impl TypeCheckModule for Module {
+    fn type_check(&mut self) -> Result<(), Vec<TypeError>> {
         let mut ctx = TypingContext::new(self.path.clone());
         ctx.file.clone_from(&self.file);
 
@@ -325,7 +259,7 @@ impl TypeCheck for Expr {
                 typ,
                 op_span,
             }) => {
-                let operator = error::BinOpAndSpan {
+                let operator = BinOpAndSpan {
                     op: op.clone(),
                     span: *op_span,
                 };
